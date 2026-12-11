@@ -152,7 +152,11 @@ IMPL static void MainLoop_timed(id self, SEL c) {
   uint64_t t0 = sceKernelGetProcessTimeWide();
   ((IMPL void (*)(id, SEL))g_mainloop_orig)(self, c);
   g_t_mainloop += sceKernelGetProcessTimeWide() - t0;
-  int32_t n = *wn; if (n > 1 && n < 16) { g_t_isleep += (uint64_t)(n - 1) * 16667; g_n_islow++; }
+  int32_t n = *wn; if (n > 1 && n < 16) {
+    unsigned us = (unsigned)(n - 1) * 16667;
+    g_t_isleep += us; g_n_islow++;
+    void slowdown_note(unsigned, int); slowdown_note(us, n - 1);
+  }
   bug_guard_report();
   run_note();
 }

@@ -26,6 +26,7 @@ The port runs the original iOS game code on the Vita through a custom loader tha
 - **Options Menu** (press **SELECT**), styled after the PC version's controller screen:
   - Assign Shot, Bomb, Full Auto, Auto Shot and Rapid Shot to any of × ○ □ △ L R.
   - Set Rapid Shot's Trigger Time and Interval. This allows the **Super Shot** (hold Full Auto and Rapid Shot together).
+  - **FRAME DELAY:** choose 1V (FAST), 2V (PCB) or 3V (SLOW); changes apply after restarting the game.
   - Choose whether to hide the on-screen touch icons while using the touch screen.
   - **UNLOCK ALL:** every mode and stage open and the highest credit level, after restarting the game. Your save is never changed: turning it OFF gives your real progress back.
   - **HIGHSCORES:** the best All Stages score of each difficulty, mode and ship type, with where the game ended (Stage n, Sn Boss, S5 Boss1, S5 Boss2 or ALL) and the date. **L / R** change the difficulty, **Left / Right** the mode, **△** resets.
@@ -76,6 +77,10 @@ Default buttons. All of them except START and SELECT can be changed in the Optio
 - **Auto Shot** starts **ON in TATE** (as on the iPhone) and **OFF in YOKO**. Changing the screen orientation also resets the Open / Close touch icon. This way, a laser left on by touch play never stays stuck after you switch to buttons.
 - **Rapid Shot** presses Shot for *Trigger Time* frames and releases it for *Interval* frames, over and over. The default (3 / 2) suits S-Power. For W-Power and M-Power, try 1 / 2 or 2 / 3.
 - Settings are saved in `ux0:data/mushihimesama/` (`options.txt`, `orient.txt`, `bezel.txt`); the highscores in `records.dat`.
+
+### Frame Delay
+
+The Options Menu offers the same display-delay modes as Futari Vita: **3V (SLOW)** is the default, **2V (PCB)** targets the arcade board's queue depth, and **1V (FAST)** minimizes input delay when the display can keep up. In demanding scenes, 1V temporarily allows an extra queued frame to avoid persistent missed refreshes. The option takes effect after restarting the game.
 
 ## Requirements
 
@@ -130,6 +135,17 @@ If something goes wrong, the error is shown on screen and saved in `ux0:data/mus
 Install `Mushihimesama_1.1.vpk` over your current version with VitaShell. Do not uninstall the old one first: your save, game files, settings and highscores are kept. From 1.0, `controls.txt` is converted to `options.txt` automatically on the first launch.
 
 The highscores of 1.0 are not lost (they stay in your save and come back if you reinstall 1.0), but they are not shown from 1.01 on: the original game did not record the difficulty or ship type of each score, so the new tables start empty.
+
+## Building from source
+
+Install VitaSDK and the vitaGL/kubridge dependencies, then run:
+
+```sh
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake"
+cmake --build build --parallel
+```
+
+The VPK is generated at `build/Mushihimesama.vpk`. The build does not require the iOS game files.
 
 ## Stage Music (Optional)
 
