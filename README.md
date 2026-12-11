@@ -246,3 +246,5 @@ Mushihimesama for iOS is an ARMv7 program written in Objective-C, using OpenGL E
 - **Fonts:** Liberation Sans Bold (SIL Open Font License) and IPAGothic (IPA Font License); license files are included in the VPK.
 - **touchHLE**, used as a reference to compare the port's behaviour with the original game.
 - Port by nahucirujano.
+
+_fork that add an option to hide touch icons unconditionally and frame delay_
