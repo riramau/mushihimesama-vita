@@ -8,8 +8,10 @@
 #include <math.h>
 #include <stdio.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/display.h>
 #include <psp2/io/stat.h>
 #include <psp2/io/fcntl.h>
+#include <kubridge.h>
 #include "ds.h"
 #include "gfx.h"
 
@@ -125,6 +127,115 @@ static struct { GLuint id; int w, h; } g_rbs[MAXRB];
 static GLuint g_next_rb = 0x1000;
 
 static GLboolean splash_none(const vglSplashDetails *d);
+static void vblank_monitor_start(void);
+static void marker_draw(void);
+static void pace_frame(uint64_t now);
+
+// Frame-delay pacing measures which rendered frame is actually on screen. The small marker
+// is drawn in the top-left bezel area and read by the vblank monitor.
+int g_fd_mode = 2;
+static volatile uint32_t g_swaps, g_shown;
+static volatile uint64_t g_show_t[64];
+static volatile int g_mk_valid, g_mk_row = -1;
+static uint64_t g_fstart, g_start_of[64];
+static uint32_t g_sleep_of[64], g_work_of[64];
+static uint8_t g_paced_of[64];
+static int g_free;
+static uint32_t g_ok_work, g_light, g_eval;
+uint64_t g_t_pace;
+static volatile uint32_t g_isleep_frame;
+void slowdown_note(unsigned us, int n) {
+  if (n <= 0) return;
+  g_isleep_frame += us;
+}
+
+static int frame_marker_decode(uint32_t px) {
+  uint32_t c[3] = {px & 255, (px >> 8) & 255, (px >> 16) & 255};
+  for (int i = 0; i < 3; i++) if (c[i] < 16 || c[i] > 31) return -1;
+  return (int)(((c[0] - 16) >> 2) | (((c[1] - 16) >> 2) << 2) | (((c[2] - 16) >> 2) << 4));
+}
+static int vblank_monitor(SceSize args, void *argp) {
+  (void)args; (void)argp;
+  int first = 1, misses = 0, logged = 0;
+  uint64_t start = sceKernelGetProcessTimeWide();
+  for (;;) {
+    sceDisplayWaitVblankStart();
+    uint64_t now = sceKernelGetProcessTimeWide();
+    SceDisplayFrameBuf fb; memset(&fb, 0, sizeof fb); fb.size = sizeof fb;
+    if (sceDisplayGetFrameBuf(&fb, SCE_DISPLAY_SETBUF_IMMEDIATE) < 0 || !fb.base || fb.pitch <= 0 || fb.height <= 0) continue;
+    int row = g_mk_row < 0 ? 0 : g_mk_row;
+    const uint32_t *p = (const uint32_t *)fb.base + (size_t)row * fb.pitch;
+    kuKernelFlushCaches(p, 64);
+    int id = frame_marker_decode(*p);
+    if (id < 0 && g_mk_row < 0 && ++misses >= 300) {
+      row = (int)fb.height - 1; p = (const uint32_t *)fb.base + (size_t)row * fb.pitch;
+      kuKernelFlushCaches(p, 64); id = frame_marker_decode(*p);
+    }
+    if (id < 0) {
+      g_mk_valid = 0;
+      if (!logged && now - start > 15000000) {
+        logged = 1; dslog("[warning] display: frame marker not found - frame-delay pacing unavailable");
+      }
+      continue;
+    }
+    if (g_mk_row < 0) {
+      g_mk_row = row; logged = 1;
+      dslog("display: frame marker found at row %d (%dx%d, pitch %d)", row, fb.width, fb.height, fb.pitch);
+    }
+    uint32_t full = (g_swaps + 1) - (((g_swaps + 1) - (uint32_t)id) & 63);
+    if (first || full != g_shown) {
+      uint32_t next = first || (int32_t)(full - g_shown) > 63 ? full : g_shown + 1;
+      for (; (int32_t)(full - next) >= 0; next++) g_show_t[next & 63] = now;
+      g_shown = full; first = 0;
+    }
+    g_mk_valid = 1;
+  }
+  return 0;
+}
+static void vblank_monitor_start(void) {
+  SceUID th = sceKernelCreateThread("vblank_mon", vblank_monitor, 0x40, 0x2000, 0, 0, NULL);
+  int r = th >= 0 ? sceKernelStartThread(th, 0, NULL) : th;
+  dslog("display: vblank monitor %s (%#x)", r >= 0 ? "started" : "[error] not started", r);
+}
+static void pace_frame(uint64_t now) {
+  const uint32_t refresh = 16683;
+  uint32_t k = g_swaps;
+  g_start_of[k & 63] = g_fstart;
+  g_sleep_of[k & 63] = g_isleep_frame;
+  uint64_t work = now > g_fstart ? now - g_fstart : 0;
+  work = work > g_isleep_frame ? work - g_isleep_frame : 0;
+  g_work_of[k & 63] = (uint32_t)(work > 0xffffffffu ? 0xffffffffu : work);
+  g_paced_of[k & 63] = g_fstart && !g_free;
+  if (g_fd_mode < 2 && g_mk_valid) {
+    uint32_t q = (uint32_t)g_fd_mode;
+    if ((int32_t)(g_shown - g_eval) > 60) g_eval = g_shown - 60;
+    for (; (int32_t)(g_shown - g_eval) > 0; ) {
+      uint32_t j = ++g_eval;
+      if (!g_paced_of[j & 63] || (int32_t)(k - j) >= 60) continue;
+      uint64_t limit = g_start_of[j & 63] + g_sleep_of[j & 63] + (q + 1) * refresh + refresh / 2;
+      int own = g_show_t[j & 63] > g_show_t[(j - 1) & 63] + refresh + refresh / 2;
+      if (g_show_t[j & 63] > limit && own) {
+        if (!g_free) g_free = 1;
+        g_light = 0;
+        if (g_work_of[j & 63] <= g_ok_work) g_ok_work = g_work_of[j & 63] > 500 ? g_work_of[j & 63] - 500 : 0;
+      } else if (g_work_of[j & 63] > g_ok_work) g_ok_work = g_work_of[j & 63];
+      g_paced_of[j & 63] = 0;
+    }
+    if (g_free) {
+      if (g_work_of[k & 63] <= g_ok_work) ++g_light; else g_light = 0;
+      if (g_light >= 30 || ++g_free > 300) { g_free = 0; g_light = 0; }
+    }
+    uint32_t queued = g_free ? q + 1 : q;
+    if (queued < 2) {
+      uint64_t t0 = sceKernelGetProcessTimeWide(), t = t0;
+      while ((int32_t)(g_swaps - g_shown) > (int32_t)queued && g_mk_valid && t - t0 < 50000) {
+        sceKernelDelayThread(200); t = sceKernelGetProcessTimeWide();
+      }
+      g_t_pace += t - t0;
+    }
+  }
+  g_fstart = sceKernelGetProcessTimeWide(); g_isleep_frame = 0;
+}
 // ---- the game's "screen" is an offscreen 320x480 target ----
 // The game draws its screen at native resolution (as on the iPhone) and the frame is scaled once to the Vita
 // screen in gfx_present. Before (build 2) the game's viewport was scaled straight onto the 960x544 screen:
@@ -199,8 +310,17 @@ void gfx_init(void) {
   // with empty callbacks: init does not load the logo's 3D model and main only clears the screen
   // to black and reports it is done, so it ends as soon as the game draws its first frame.
   vglSetupCustomSplashscreen(splash_none, NULL, splash_none, GL_TRUE);
+  {
+    extern int ov_frame_delay(void);
+    extern const char *ov_frame_delay_name(void);
+    extern void ov_mark_frame_delay_applied(void);
+    g_fd_mode = ov_frame_delay(); ov_mark_frame_delay_applied();
+    vglSetDisplayBufferCount(3);
+    dslog("display: 3 buffers, frame delay %s", ov_frame_delay_name());
+  }
   vglInitExtended(0, 960, 544, 0x1000000, SCE_GXM_MULTISAMPLE_NONE);
   g_gl_ready = 1; g_gfx_active = 1;
+  vblank_monitor_start();
   { void gfx_boost_start(void); gfx_boost_start(); }
   SceKernelFreeMemorySizeInfo mi = {sizeof(mi)};
   sceKernelGetFreeMemorySize(&mi);
@@ -713,10 +833,22 @@ static void compose_frame(void) {
 #if !GAME_DS
   overlay_draw();
 #endif
+  marker_draw();
   compose_end(blend, tex2d, scis, alpha, va, ca, ta);
   if (depth) glEnable(GL_DEPTH_TEST);
   static uint64_t acc, n; acc += sceKernelGetProcessTimeWide() - t0;
   if (++n == 300) { void ui_render_report(void); ui_render_report(); dslogv("%s UIKit composition: %.2f ms per frame", acc / n > 2000 ? "[CPU-bound]" : "[OK]", acc / 1000.0 / n); acc = n = 0; }
+}
+static float marker_level(uint32_t bits) { return (18 + 4 * (bits & 3)) / 255.0f; }
+static void marker_draw(void) {
+  uint32_t id = (g_swaps + 1) & 63;
+  float v[8] = {0, 0, 2, 0, 0, 2, 2, 2};
+  compose_begin(); glDisable(GL_SCISSOR_TEST); glDisable(GL_TEXTURE_2D); glDisable(GL_BLEND);
+  glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+  glColor4f(marker_level(id), marker_level(id >> 2), marker_level(id >> 4), 1);
+  glVertexPointer(2, GL_FLOAT, 0, v); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  glColor4f(1, 1, 1, 1); glEnableClientState(GL_TEXTURE_COORD_ARRAY); glEnable(GL_TEXTURE_2D);
+  glEnable(GL_BLEND); glEnable(GL_SCISSOR_TEST);
 }
 static uint32_t g_frames, g_t0;
 int input_take_shot_request(void);
@@ -728,8 +860,9 @@ void gfx_present(void) {
   if (threads_is_main()) compose_frame();
   if (input_take_shot_request()) take_screenshot();
   uint64_t p1 = sceKernelGetProcessTimeWide();
-  vglSwapBuffers(GL_FALSE); gl_leave();
+  vglSwapBuffers(GL_FALSE); g_swaps++; gl_leave();
   uint64_t p2 = sceKernelGetProcessTimeWide();
+  pace_frame(p2);
   g_t_compose += p1 - p0; g_t_swap += p2 - p1;
   if (g_draw_dump == 1) { g_draw_dump = 0; g_draw_dump_quads = 0; dslogv("draw: end of dump"); }
   else if (g_draw_dump == 2) { g_draw_dump = 1; dslogv("draw: dumping one frame"); }

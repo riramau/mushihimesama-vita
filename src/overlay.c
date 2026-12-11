@@ -22,7 +22,13 @@ static int PW = MENU_W, PH = MENU_H;
 void ov_size(int *w, int *h) { *w = PW; *h = PH; }
 enum { A_SHOT, A_BOMB, A_FULL, A_AUTO, A_RAPID, NACT };
 static const uint32_t g_def_btn[NACT] = {SCE_CTRL_CROSS, SCE_CTRL_CIRCLE, SCE_CTRL_SQUARE, SCE_CTRL_TRIANGLE, SCE_CTRL_RTRIGGER};
-static uint32_t g_btn[NACT]; static int g_tt = 3, g_iv = 2, g_hide_touch_icons;
+static uint32_t g_btn[NACT]; static int g_tt = 3, g_iv = 2, g_hide_touch_icons, g_frame_delay = 2;
+static const char *const g_fd_name[3] = {"1v", "2v", "3v"};
+static const char *const g_fd_label[3] = {"1V (FAST)", "2V (PCB)", "3V (SLOW)"};
+static int g_fd_applied = -1;
+int ov_frame_delay(void) { return g_frame_delay; }
+const char *ov_frame_delay_name(void) { return g_fd_label[g_frame_delay]; }
+void ov_mark_frame_delay_applied(void) { g_fd_applied = g_frame_delay; }
 static int g_unlock, g_unlock_start;   // UNLOCK ALL (build 24): read by mushi.c at start (needs a restart)
 int ov_unlock_all(void) { return g_unlock_start; }
 // TEST BUILDS: test_infinite_lives=off|on|boss1|boss2 in options.txt (as Futari's bar2 / bar3): on = never lose a life;
@@ -55,13 +61,13 @@ static const struct { const char *name; uint32_t b; } g_names[] = {
   {"L", SCE_CTRL_LTRIGGER}, {"R", SCE_CTRL_RTRIGGER}, {"NONE", 0}};
 static const char *g_keys[NACT] = {"shot", "bomb", "full_auto", "auto_shot", "rapid_shot"};
 static const char *bname(uint32_t b) { for (unsigned i = 0; i < sizeof g_names / sizeof g_names[0]; i++) if (g_names[i].b == b) return g_names[i].name; return "NONE"; }
-static void defaults(void) { memcpy(g_btn, g_def_btn, sizeof g_btn); g_tt = 3; g_iv = 2; g_hide_touch_icons = 0; }   // music has its own Default Settings
+static void defaults(void) { memcpy(g_btn, g_def_btn, sizeof g_btn); g_tt = 3; g_iv = 2; g_hide_touch_icons = 0; g_frame_delay = 2; }   // music has its own Default Settings
 static void cfg_save(void) {
   SceUID fd = sceIoOpen(CFG, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777); if (fd < 0) return;
   char o[768]; int n = 0;
   for (int a = 0; a < NACT; a++) n += snprintf(o + n, sizeof o - n, "%s=%s\n", g_keys[a], bname(g_btn[a]));
-  n += snprintf(o + n, sizeof o - n, "trigger_time=%d\ninterval=%d\nunlock_all=%s\nhide_touch_icons=%s\n",
-                g_tt, g_iv, g_unlock ? "on" : "off", g_hide_touch_icons ? "on" : "off");
+  n += snprintf(o + n, sizeof o - n, "trigger_time=%d\ninterval=%d\nframe_delay=%s\nunlock_all=%s\nhide_touch_icons=%s\n",
+                g_tt, g_iv, g_fd_name[g_frame_delay], g_unlock ? "on" : "off", g_hide_touch_icons ? "on" : "off");
   for (int t = 0; t < NMU; t++) n += snprintf(o + n, sizeof o - n, "%s=%s\n", g_mu_key[t], g_alb_key[g_mus[t]]);
   if (TEST_BUILD) n += snprintf(o + n, sizeof o - n, "test_infinite_lives=%s\n", g_tl_name[g_tlives]);
   sceIoWrite(fd, o, n); sceIoClose(fd);
@@ -80,6 +86,11 @@ void ov_init(void) {
         int x = atoi(v);
         if (!strcmp(k, "trigger_time") && x >= 1 && x <= 30) g_tt = x;
         if (!strcmp(k, "interval") && x >= 1 && x <= 30) g_iv = x;
+        if (!strcmp(k, "frame_delay")) {
+          if (!strcmp(v, "1v") || !strcmp(v, "fast")) g_frame_delay = 0;
+          else if (!strcmp(v, "2v")) g_frame_delay = 1;
+          else if (!strcmp(v, "3v") || !strcmp(v, "normal")) g_frame_delay = 2;
+        }
         if (!strcmp(k, "unlock_all")) g_unlock = !strcmp(v, "on");
         if (!strcmp(k, "hide_touch_icons")) g_hide_touch_icons = !strcmp(v, "on");
         for (int t = 0; t < NMU; t++) if (!strcmp(k, g_mu_key[t])) for (int a = 0; a < 3; a++) if (!strcmp(v, g_alb_key[a])) g_mus[t] = a;
@@ -91,8 +102,8 @@ void ov_init(void) {
   g_unlock_start = g_unlock;
   if (migrated) { cfg_save(); sceIoRemove(CFG_OLD); dslog("options: controls.txt of 1.0 moved to options.txt"); }
   sceIoRemove(GAME_DIR "/rapid.txt");   // (build 17: per-ship Rapid Shot file, replaced by this menu)
-  dslog("controls: shot %s, bomb %s, full auto %s, auto shot %s, rapid shot %s (%d/%d), hide touch icons %s - SELECT opens the Options Menu",
-        bname(g_btn[0]), bname(g_btn[1]), bname(g_btn[2]), bname(g_btn[3]), bname(g_btn[4]), g_tt, g_iv,
+  dslog("controls: shot %s, bomb %s, full auto %s, auto shot %s, rapid shot %s (%d/%d), frame delay %s, hide touch icons %s - SELECT opens the Options Menu",
+        bname(g_btn[0]), bname(g_btn[1]), bname(g_btn[2]), bname(g_btn[3]), bname(g_btn[4]), g_tt, g_iv, g_fd_label[g_frame_delay],
         g_hide_touch_icons ? "on" : "off");
   char m[160]; int n = 0; for (int t = 0; t < NMU; t++) n += snprintf(m + n, sizeof m - n, "%s%c", t ? " " : "", "NMA"[g_mus[t]]);
   dslog("stage music (select s1-s5 boss last tlb clear ending; N normal M matsuri A arrange): %s", m);
@@ -100,7 +111,7 @@ void ov_init(void) {
 
 // ---- state ----
 static int g_open, g_sel, g_wait, g_dirty = 1, g_changed;
-enum { R_SHOT, R_BOMB, R_FULL, R_AUTO, R_RAPID, R_TT, R_IV, R_UNLOCK, R_HISCORE, R_MUSIC, R_HIDE_TOUCH_ICONS, R_DEF, R_BACK, NROW };
+enum { R_SHOT, R_BOMB, R_FULL, R_AUTO, R_RAPID, R_TT, R_IV, R_UNLOCK, R_HISCORE, R_MUSIC, R_HIDE_TOUCH_ICONS, R_FRAME_DELAY, R_DEF, R_BACK, NROW };
 // Highscores screen (build 24): g_hs 0 closed, 1 table, 2 reset question; page = difficulty g_hd (0-3), mode g_hm (0-2)
 static int g_hs, g_hd, g_hm, g_hq;
 static void hs_open(void) {
@@ -142,6 +153,7 @@ static void activate(int row) {
   else if (row == R_IV) { g_iv = g_iv % 15 + 1; g_changed = 1; }
   else if (row == R_UNLOCK) { g_unlock = !g_unlock; g_changed = 1; dslog("unlock all: %s (after restarting the game; the game's save is never changed)", g_unlock ? "ON" : "OFF"); }
   else if (row == R_HIDE_TOUCH_ICONS) { g_hide_touch_icons = !g_hide_touch_icons; g_changed = 1; dslog("hide touch icons while using touch screen: %s", g_hide_touch_icons ? "ON" : "OFF"); }
+  else if (row == R_FRAME_DELAY) { g_frame_delay = (g_frame_delay + 1) % 3; g_changed = 1; }
   else if (row == R_HISCORE) { hs_open(); return; }
   else if (row == R_MUSIC) { mu_open(); return; }
   else if (row == R_DEF) { defaults(); g_changed = 1; }
@@ -203,8 +215,8 @@ int ov_buttons(uint32_t held, uint32_t pressed) {
 }
 // Touch on the panel (panel coordinates): a row is selected and used, as with x.
 #define ROW_Y0 58
-#define ROW_H 30
-static int row_y(int r) { return r <= R_HIDE_TOUCH_ICONS ? ROW_Y0 + r * ROW_H : ROW_Y0 + (R_HIDE_TOUCH_ICONS + 1) * ROW_H + 20 + (r - R_DEF) * ROW_H; }
+#define ROW_H 28
+static int row_y(int r) { return r <= R_FRAME_DELAY ? ROW_Y0 + r * ROW_H : ROW_Y0 + (R_FRAME_DELAY + 1) * ROW_H + 18 + (r - R_DEF) * ROW_H; }
 // Stage Music panel rows
 #define MROW_Y0 62
 #define MROW_H 28   // (30 up to 1.1 test2)
@@ -285,11 +297,12 @@ static void board(void) {
     else { p[0] = 39 + n; p[1] = 65 + n; p[2] = 38 + n; p[3] = 238; }
   }
 }
+static int text_w(const char *t, float size, int spacing);
 static void render_menu(void) {
   uint32_t W = 0xF2F2F0FF, Y = 0xFFE628FF, G = 0xB8C8B0FF;
   text("Options", 30, 14, 22, W, 3);
   static const char *lab[NROW] = {"SHOT", "BOMB", "FULL AUTO", "AUTO SHOT ON/OFF", "RAPID SHOT", "TRIGGER TIME", "INTERVAL",
-                                  "UNLOCK ALL", "HIGHSCORES", "STAGE MUSIC", "HIDE TOUCH ICONS", "Default Settings", "Back"};
+                                  "UNLOCK ALL", "HIGHSCORES", "STAGE MUSIC", "HIDE TOUCH ICONS", "FRAME DELAY", "Default Settings", "Back"};
   for (int r = 0; r < NROW; r++) {
     int y = row_y(r), x = (r == R_TT || r == R_IV) ? 104 : 56;
     uint32_t col = (r == g_sel) ? Y : W;
@@ -310,13 +323,21 @@ static void render_menu(void) {
     } else if (r == R_HIDE_TOUCH_ICONS) {
       const char *v = g_hide_touch_icons ? "ON" : "OFF";
       text("[", 420, y, 19, W, 0); text(v, g_hide_touch_icons ? 438 : 432, y, 19, col, 2); text("]", 478, y, 19, W, 0);
+    } else if (r == R_FRAME_DELAY) {
+      text(g_fd_label[g_frame_delay], PW - 40 - text_w(g_fd_label[g_frame_delay], 19, 2), y, 19, col, 2);
     }
   }
   int ly = row_y(R_DEF) - 12; for (int x = 40; x < PW - 40; x++) { put(x, ly, 230, 230, 225, 1); put(x, ly + 1, 0, 0, 0, 0.3f); }
-  if (g_unlock != g_unlock_start) { text("Restart the game to apply UNLOCK ALL", 40, PH - 44, 16, Y, 1); return; }
+  int fd_pending = g_fd_applied >= 0 && g_frame_delay != g_fd_applied;
+  if (fd_pending || g_unlock != g_unlock_start) {
+    text(fd_pending && g_unlock != g_unlock_start ? "Restart the game to apply FRAME DELAY and UNLOCK ALL" :
+         fd_pending ? "Restart the game to apply FRAME DELAY" : "Restart the game to apply UNLOCK ALL", 40, PH - 44, 16, Y, 1);
+    return;
+  }
   const char *help = g_wait ? "Press the button for this action" :
                      (g_sel == R_TT || g_sel == R_IV) ? "LEFT / RIGHT change   O back" :
-                     g_sel <= R_RAPID ? "X change button   O back" : "X OK   O back";
+                     g_sel <= R_RAPID ? "X change button   O back" :
+                     g_sel == R_FRAME_DELAY ? "X change   O back" : "X OK   O back";
   text(help, 40, PH - 44, 16, G, 2);
 }
 
